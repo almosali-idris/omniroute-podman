@@ -8,7 +8,7 @@ This repo holds the scripts and systemd user units; it does **not** vendor OmniR
 
 - **`omniroute-up`** — ensures the `omniroute` container exists and is running (idempotent, lock-protected). It resets the idle clock so a fresh OpenCode launch keeps the gateway alive.
 - **`omniroute-down`** — stops the container (`--remove` also removes the container; data volume is kept unless you remove it explicitly).
-- **`fish/functions/opencode.fish`** — a fish wrapper that runs `omniroute-up` (with a 20 s cap) and then execs the real `opencode` binary. `command opencode` is used, so it does not recurse.
+- **`fish/opencode.fish` and `bash/opencode.bash`** — shell wrappers that run `omniroute-up` (with a 20 s cap) and then exec the real `opencode` binary. `command opencode` is used, so they do not recurse. The bash wrapper is sourced from `~/.bashrc` (or dropped into `~/.bashrc.d/` if you use that).
 - **`omniroute-idle-check` + systemd user timer** — every 30 s, stops OmniRoute after it has been idle for 2 minutes (default).
 
 ### "In use" means
@@ -27,7 +27,7 @@ An open dashboard tab keeps OmniRoute alive (it holds a connection). Close the t
 - Linux with **Podman** (rootless works; tested with Podman 6.x)
 - **systemd --user** (for the idle timer)
 - `bash`, `awk`, `ss` (`iproute2`), `curl`
-- **fish** optional (only for the `opencode` auto-start wrapper)
+- **fish** and/or **bash** optional (for the `opencode` auto-start wrappers)
 - OpenCode available on your `PATH` (the wrapper calls `command opencode`)
 
 No Docker daemon, no root, no `podman-docker` package required.
@@ -47,7 +47,10 @@ Useful options:
 
 ```sh
 ./install.sh --no-fish   # don't install the fish opencode wrapper
+./install.sh --no-bash   # don't install the bash opencode wrapper
 ```
+
+Open a new shell (or `source ~/.bashrc`) after installing the bash wrapper.
 
 ## Usage
 
@@ -56,7 +59,7 @@ omniroute-up               # start/create the container if needed
 omniroute-down             # stop it (data kept)
 omniroute-down --remove    # stop and remove the container (data volume kept)
 
-opencode                   # fish: starts OmniRoute, then launches OpenCode
+opencode                   # fish/bash: starts OmniRoute, then launches OpenCode
 ```
 
 Dashboard: <http://127.0.0.1:20128/dashboard> (set a password on first visit).  

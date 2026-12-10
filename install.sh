@@ -4,16 +4,24 @@
 #   ./install.sh            install/update files and enable the idle timer
 #   ./install.sh --start    also pull+start OmniRoute now
 #   ./install.sh --no-fish  skip the fish opencode wrapper
+#   ./install.sh --no-bash  skip the bash opencode wrapper
 set -euo pipefail
 
 START=0
 INSTALL_FISH=1
+INSTALL_BASH=1
 for arg in "$@"; do
   case "$arg" in
     --start) START=1 ;;
     --no-fish) INSTALL_FISH=0 ;;
+    --no-bash) INSTALL_BASH=0 ;;
     -h|--help)
-      sed -n '2,8p' "$0"
+      cat <<'USAGE'
+Usage: ./install.sh [--start] [--no-fish] [--no-bash]
+  --start     pull and start OmniRoute now
+  --no-fish   skip the fish opencode wrapper
+  --no-bash   skip the bash opencode wrapper
+USAGE
       exit 0
       ;;
     *)
@@ -50,6 +58,32 @@ if [ "$INSTALL_FISH" = "1" ]; then
   mkdir -p "$FISH_DIR"
   install -m 0644 "$SRC/fish/opencode.fish" "$FISH_DIR/opencode.fish"
   echo "installed fish wrapper: $FISH_DIR/opencode.fish"
+fi
+
+if [ "$INSTALL_BASH" = "1" ]; then
+  BASHRC="$HOME/.bashrc"
+  if [ -f "$BASHRC" ] && grep -q '\.bashrc\.d' "$BASHRC"; then
+    # This user's bashrc already sources ~/.bashrc.d/*.
+    mkdir -p "$HOME/.bashrc.d"
+    install -m 0644 "$SRC/bash/opencode.bash" "$HOME/.bashrc.d/opencode.sh"
+    echo "installed bash wrapper: $HOME/.bashrc.d/opencode.sh"
+  else
+    BASH_FUNC_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omniroute-podman"
+    mkdir -p "$BASH_FUNC_DIR"
+    install -m 0644 "$SRC/bash/opencode.bash" "$BASH_FUNC_DIR/opencode.bash"
+    touch "$BASHRC"
+    if ! grep -qF '# >>> omniroute-podman >>>' "$BASHRC"; then
+      cp -n "$BASHRC" "$BASHRC.omniroute-podman.bak" 2>/dev/null || true
+      {
+        echo
+        echo '# >>> omniroute-podman >>>'
+        echo '[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/omniroute-podman/opencode.bash" ] && . "${XDG_CONFIG_HOME:-$HOME/.config}/omniroute-podman/opencode.bash"'
+        echo '# <<< omniroute-podman <<<'
+      } >>"$BASHRC"
+      echo "added omniroute-podman source block to $BASHRC"
+    fi
+    echo "installed bash wrapper: $BASH_FUNC_DIR/opencode.bash"
+  fi
 fi
 
 systemctl --user daemon-reload
