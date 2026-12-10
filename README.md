@@ -28,7 +28,7 @@ An open dashboard tab keeps OmniRoute alive (it holds a connection). Close the t
 - **systemd --user** (for the idle timer)
 - `bash`, `awk`, `ss` (`iproute2`), `curl`
 - **fish** optional (only for the `opencode` auto-start wrapper)
-- OpenCode installed at `~/.opencode/bin/opencode` (or adjust the wrapper)
+- OpenCode available on your `PATH` (the wrapper calls `command opencode`)
 
 No Docker daemon, no root, no `podman-docker` package required.
 
