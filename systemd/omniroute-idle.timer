@@ -1,0 +1,11 @@
+[Unit]
+Description=Check OmniRoute idle state
+
+[Timer]
+OnStartupSec=90s
+OnUnitActiveSec=30s
+AccuracySec=10s
+Unit=omniroute-idle.service
+
+[Install]
+WantedBy=timers.target

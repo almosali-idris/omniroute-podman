@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Ensure the OmniRoute Podman container exists and is running.
+# Safe to call repeatedly; concurrent calls are serialized with a lock.
+set -euo pipefail
+
+NAME="${OMNIROUTE_NAME:-omniroute}"
+# Default uses Google's Docker Hub mirror because some networks block Docker Hub
+# blob downloads (403). Override with OMNIROUTE_IMAGE=docker.io/cheaperinference/omniroute:3.8.55
+# if you prefer Docker Hub directly.
+IMAGE="${OMNIROUTE_IMAGE:-mirror.gcr.io/cheaperinference/omniroute:3.8.55}"
+VOLUME="${OMNIROUTE_VOLUME:-${NAME}-data}"
+PORT="${OMNIROUTE_PORT:-20128}"
+MEMORY_MB="${OMNIROUTE_MEMORY_MB:-2048}"
+MEMORY_LIMIT="${OMNIROUTE_MEMORY_LIMIT:-3g}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omniroute"
+LOG="$STATE_DIR/up.log"
+
+mkdir -p "$STATE_DIR"
+# Called right before an OpenCode client starts, so reset the idle clock even
+# if the container is already running.
+date +%s >"$STATE_DIR/last-active" 2>/dev/null || true
+exec 9>"$STATE_DIR/up.lock"
+flock -n 9 || exit 0 # another launcher is already handling it
+
+if podman container exists "$NAME"; then
+  if [ "$(podman inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null || true)" = "true" ]; then
+    exit 0
+  fi
+  podman start "$NAME" >>"$LOG" 2>&1
+  exit 0
+fi
+
+podman image exists "$IMAGE" || podman pull "$IMAGE" >>"$LOG" 2>&1
+
+podman run -d \
+  --name "$NAME" \
+  --restart=unless-stopped \
+  --network=host \
+  -e OMNIROUTE_HOSTNAME=127.0.0.1 \
+  -e OMNIROUTE_SERVER_HOST=127.0.0.1 \
+  -e "PORT=$PORT" \
+  -e "OMNIROUTE_MEMORY_MB=$MEMORY_MB" \
+  --memory="$MEMORY_LIMIT" \
+  -v "$VOLUME":/app/data \
+  "$IMAGE" >>"$LOG" 2>&1

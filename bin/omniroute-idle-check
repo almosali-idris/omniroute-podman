@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Stop OmniRoute once it has been idle for a grace period.
+#
+# "In use" means either:
+#   * an interactive OpenCode client is running (the TUI, `opencode run`,
+#     `opencode attach`, ...), but NOT the persistent background server
+#     (`opencode serve --service`), which is always up; or
+#   * anything is connected to the OmniRoute dashboard/API/live-WS ports.
+#
+# Idle time is measured from the last moment either was true. When it exceeds
+# OMNIROUTE_IDLE_SECONDS (default 120), the container is stopped. The data
+# volume is kept, so the next `opencode` launch starts it again.
+#
+# Debug: OMNIROUTE_IDLE_DEBUG=1 omniroute-idle-check
+set -euo pipefail
+
+NAME="${OMNIROUTE_NAME:-omniroute}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omniroute"
+STAMP="$STATE_DIR/last-active"
+IDLE_SECONDS="${OMNIROUTE_IDLE_SECONDS:-120}"
+# Comma-separated ports treated as "dashboard/API in use".
+ACTIVE_PORTS="${OMNIROUTE_ACTIVE_PORTS:-20128,20131,20132}"
+
+mkdir -p "$STATE_DIR"
+
+debug() {
+  [ "${OMNIROUTE_IDLE_DEBUG:-0}" = "1" ] && echo "omniroute-idle: $*" >&2
+  return 0
+}
+
+# Container gone or stopped? Nothing to time.
+if [ "$(podman inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null || echo false)" != "true" ]; then
+  rm -f "$STAMP"
+  debug "container not running; nothing to do"
+  exit 0
+fi
+
+now=$(date +%s)
+
+# An interactive OpenCode client. The long-lived background server (`serve`)
+# and the short-lived service CLI (`service`) do not count.
+opencode_active() {
+  local pid sub
+  while IFS= read -r pid; do
+    [ -n "$pid" ] || continue
+    [ -r "/proc/$pid/cmdline" ] || continue
+    sub=$(tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | sed -n '2p' || true)
+    case "$sub" in
+      serve | service)
+        debug "ignoring background opencode pid $pid ($sub)"
+        continue
+        ;;
+    esac
+    debug "interactive opencode client pid $pid (sub='${sub:-<none>}')"
+    return 0
+  done < <(pgrep -x opencode 2>/dev/null || true)
+  return 1
+}
+
+# Anything connected to the dashboard/API/live-WS ports keeps it alive.
+dashboard_active() {
+  ss -Htn state established 2>/dev/null |
+    awk -v ports="$ACTIVE_PORTS" '
+      BEGIN { n = split(ports, a, ","); for (i = 1; i <= n; i++) if (a[i] != "") wanted[a[i]] = 1 }
+      { n = split($3, a, ":"); p = a[n]; if (p in wanted) { found = 1; exit } }
+      END { exit found ? 0 : 1 }
+    '
+}
+
+if opencode_active; then
+  date +%s >"$STAMP"
+  debug "OpenCode is active; resetting idle clock"
+  exit 0
+fi
+
+if dashboard_active; then
+  date +%s >"$STAMP"
+  debug "dashboard/API connection is active; resetting idle clock"
+  exit 0
+fi
+
+if [ ! -f "$STAMP" ]; then
+  date +%s >"$STAMP"
+  debug "idle clock started"
+  exit 0
+fi
+
+last=$(cat "$STAMP" 2>/dev/null || true)
+case "$last" in '' | *[!0-9]*) last=$now ;; esac
+
+idle=$((now - last))
+debug "idle for ${idle}s (threshold ${IDLE_SECONDS}s)"
+
+if [ "$idle" -ge "$IDLE_SECONDS" ]; then
+  debug "idle threshold reached; stopping $NAME"
+  "$HOME/.local/bin/omniroute-down" >/dev/null 2>&1 || true
+  rm -f "$STAMP"
+fi

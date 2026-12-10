@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Stop the OmniRoute Podman container.
+#   omniroute-down            stop the container (data volume is kept)
+#   omniroute-down --remove   stop and delete the container (data volume is kept)
+set -euo pipefail
+
+NAME="${OMNIROUTE_NAME:-omniroute}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omniroute"
+REMOVE=0
+
+for arg in "$@"; do
+  case "$arg" in
+    -r|--remove) REMOVE=1 ;;
+    -h|--help)
+      echo "usage: omniroute-down [-r|--remove]"
+      exit 0
+      ;;
+    *)
+      echo "omniroute-down: unknown option: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+rm -f "$STATE_DIR/last-active" 2>/dev/null || true
+
+if ! podman container exists "$NAME"; then
+  echo "omniroute-down: container '$NAME' does not exist"
+  exit 0
+fi
+
+if [ "$REMOVE" = "1" ]; then
+  podman rm -f "$NAME" >/dev/null
+  echo "omniroute: removed"
+else
+  podman stop "$NAME" >/dev/null
+  echo "omniroute: stopped"
+fi
