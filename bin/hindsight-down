@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Stop the Hindsight Podman container.
+#
+#   hindsight-down            stop the container (data volume is kept)
+#   hindsight-down --remove   stop and delete the container (data volume is kept)
+set -euo pipefail
+
+NAME="${HINDSIGHT_NAME:-hindsight}"
+STOP_TIMEOUT="${HINDSIGHT_STOP_TIMEOUT:-75}"
+REMOVE=0
+
+for arg in "$@"; do
+  case "$arg" in
+    -r|--remove) REMOVE=1 ;;
+    -h|--help)
+      echo "usage: hindsight-down [-r|--remove]"
+      exit 0
+      ;;
+    *)
+      echo "hindsight-down: unknown option: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if ! podman container exists "$NAME"; then
+  echo "hindsight-down: container '$NAME' does not exist"
+  exit 0
+fi
+
+if [ "$REMOVE" = "1" ]; then
+  podman rm -f "$NAME" >/dev/null
+  echo "hindsight: removed"
+else
+  # 75 s gives in-flight consolidation time to finish.
+  podman stop -t "$STOP_TIMEOUT" "$NAME" >/dev/null
+  echo "hindsight: stopped"
+fi

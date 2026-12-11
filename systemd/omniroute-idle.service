@@ -1,6 +1,6 @@
 [Unit]
-Description=Stop OmniRoute when it has been idle
+Description=Stop the local OpenCode agent stack when it has been idle
 
 [Service]
 Type=oneshot
-ExecStart=%h/.local/bin/omniroute-idle-check
+ExecStart=%h/.local/bin/stack-idle-check

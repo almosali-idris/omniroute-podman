@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# Stop the local OpenCode agent stack (Hindsight + OmniRoute) once it has been
+# idle for a grace period.
+#
+# "In use" means either:
+#   * an interactive OpenCode client is running (the TUI, `opencode run`,
+#     `opencode attach`, ...), but NOT the persistent background server
+#     (`opencode serve --service`), which is always up; or
+#   * anything is connected to the OmniRoute dashboard/API/live-WS ports or the
+#     Hindsight API/UI ports.
+#
+# Idle time is measured from the last moment either was true. The threshold is
+# HINDSIGHT_IDLE_SECONDS (default 300) while Hindsight is running, so background
+# consolidation can finish; otherwise it is OMNIROUTE_IDLE_SECONDS (default
+# 120). In-flight Hindsight operations also defer the stop (up to
+# HINDSIGHT_BUSY_MAX_SECONDS, default 1800). Data volumes are kept, so the next
+# `opencode` launch starts everything again.
+#
+# Debug: OMNIROUTE_IDLE_DEBUG=1 stack-idle-check
+set -euo pipefail
+
+OMNI_NAME="${OMNIROUTE_NAME:-omniroute}"
+HS_NAME="${HINDSIGHT_NAME:-hindsight}"
+HS_PORT="${HINDSIGHT_PORT:-8888}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omniroute"
+STAMP="$STATE_DIR/last-active"
+BUSY_MARK="$STATE_DIR/hindsight-busy-since"
+IDLE_SECONDS="${OMNIROUTE_IDLE_SECONDS:-120}"
+HS_IDLE_SECONDS="${HINDSIGHT_IDLE_SECONDS:-300}"
+HS_BUSY_CAP="${HINDSIGHT_BUSY_MAX_SECONDS:-1800}"
+# Comma-separated ports treated as "dashboard/API in use".
+ACTIVE_PORTS="${OMNIROUTE_ACTIVE_PORTS:-${OMNIROUTE_PORT:-20128},20131,20132},${HS_PORT},${HINDSIGHT_UI_PORT:-9999}"
+
+mkdir -p "$STATE_DIR"
+
+debug() {
+  [ "${OMNIROUTE_IDLE_DEBUG:-0}" = "1" ] && echo "stack-idle: $*" >&2
+  return 0
+}
+
+running() {
+  [ "$(podman inspect -f '{{.State.Running}}' "$1" 2>/dev/null || echo false)" = "true" ]
+}
+
+omni_running=false
+hs_running=false
+running "$OMNI_NAME" && omni_running=true
+running "$HS_NAME" && hs_running=true
+
+if [ "$omni_running" = "false" ] && [ "$hs_running" = "false" ]; then
+  rm -f "$STAMP"
+  debug "nothing running; nothing to do"
+  exit 0
+fi
+
+now=$(date +%s)
+
+# An interactive OpenCode client. The long-lived background server (`serve`)
+# and the short-lived service CLI (`service`) do not count.
+opencode_active() {
+  local pid sub
+  while IFS= read -r pid; do
+    [ -n "$pid" ] || continue
+    [ -r "/proc/$pid/cmdline" ] || continue
+    if ! cmdline=$(tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null); then
+      debug "opencode pid $pid disappeared; skipping"
+      continue
+    fi
+    sub=$(printf '%s\n' "$cmdline" | sed -n '2p')
+    case "$sub" in
+      serve | service)
+        debug "ignoring background opencode pid $pid ($sub)"
+        continue
+        ;;
+    esac
+    debug "interactive opencode client pid $pid (sub='${sub:-<none>}')"
+    return 0
+  done < <(pgrep -x opencode 2>/dev/null || true)
+  return 1
+}
+
+# Anything connected to a dashboard/API port keeps the stack alive.
+dashboard_active() {
+  ss -Htn state established 2>/dev/null |
+    awk -v ports="$ACTIVE_PORTS" '
+      BEGIN { n = split(ports, a, ","); for (i = 1; i <= n; i++) if (a[i] != "") wanted[a[i]] = 1 }
+      { n = split($3, a, ":"); p = a[n]; if (p in wanted) { found = 1; exit } }
+      END { exit found ? 0 : 1 }
+    '
+}
+
+# Hindsight may still be extracting, consolidating, or refreshing pages. Do not
+# stop it mid-operation. The API is local and fast; bank ids are URL-safe.
+hindsight_busy() {
+  local id status total enc
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    enc=${id// /%20}
+    for status in pending processing; do
+      total=$(curl -fsS --max-time 2 \
+        "http://127.0.0.1:$HS_PORT/v1/default/banks/$enc/operations?status=$status&limit=1" 2>/dev/null |
+        grep -o '"total":[0-9]*' | head -1 | cut -d: -f2)
+      if [ -n "${total:-}" ] && [ "$total" -gt 0 ]; then
+        debug "Hindsight busy: $id has $status operations"
+        return 0
+      fi
+    done
+  done < <(curl -fsS --max-time 2 "http://127.0.0.1:$HS_PORT/v1/default/banks" 2>/dev/null |
+    grep -o '"bank_id":"[^"]*"' | cut -d'"' -f4)
+  return 1
+}
+
+if opencode_active; then
+  date +%s >"$STAMP"
+  debug "OpenCode is active; resetting idle clock"
+  exit 0
+fi
+
+if dashboard_active; then
+  date +%s >"$STAMP"
+  debug "dashboard/API connection is active; resetting idle clock"
+  exit 0
+fi
+
+if [ "$hs_running" = "true" ] && hindsight_busy; then
+  [ -f "$BUSY_MARK" ] || date +%s >"$BUSY_MARK"
+  busy_since=$(cat "$BUSY_MARK" 2>/dev/null || echo "$now")
+  case "$busy_since" in '' | *[!0-9]*) busy_since=$now ;; esac
+  if [ $((now - busy_since)) -lt "$HS_BUSY_CAP" ]; then
+    date +%s >"$STAMP"
+    debug "in-flight Hindsight work; deferring stop"
+    exit 0
+  fi
+  debug "Hindsight still busy after $((now - busy_since))s; applying ${HS_BUSY_CAP}s cap"
+else
+  rm -f "$BUSY_MARK"
+fi
+
+if [ ! -f "$STAMP" ]; then
+  date +%s >"$STAMP"
+  debug "idle clock started"
+  exit 0
+fi
+
+last=$(cat "$STAMP" 2>/dev/null || true)
+case "$last" in '' | *[!0-9]*) last=$now ;; esac
+
+idle=$((now - last))
+threshold=$IDLE_SECONDS
+[ "$hs_running" = "true" ] && threshold=$HS_IDLE_SECONDS
+debug "idle for ${idle}s (threshold ${threshold}s, hindsight=$hs_running)"
+
+if [ "$idle" -ge "$threshold" ]; then
+  if [ "$hs_running" = "true" ]; then
+    debug "idle threshold reached; stopping $HS_NAME"
+    "$HOME/.local/bin/hindsight-down" >/dev/null 2>&1 || true
+  fi
+  if [ "$omni_running" = "true" ]; then
+    debug "idle threshold reached; stopping $OMNI_NAME"
+    "$HOME/.local/bin/omniroute-down" >/dev/null 2>&1 || true
+  fi
+  rm -f "$STAMP"
+fi

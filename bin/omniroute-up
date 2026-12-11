@@ -26,11 +26,11 @@ if podman container exists "$NAME"; then
   if [ "$(podman inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null || true)" = "true" ]; then
     exit 0
   fi
-  podman start "$NAME" >>"$LOG" 2>&1
+  podman start "$NAME" >>"$LOG" 2>&1 9>&-
   exit 0
 fi
 
-podman image exists "$IMAGE" || podman pull "$IMAGE" >>"$LOG" 2>&1
+podman image exists "$IMAGE" || podman pull "$IMAGE" >>"$LOG" 2>&1 9>&-
 
 podman run -d \
   --name "$NAME" \
@@ -42,4 +42,4 @@ podman run -d \
   -e "OMNIROUTE_MEMORY_MB=$MEMORY_MB" \
   --memory="$MEMORY_LIMIT" \
   -v "$VOLUME":/app/data \
-  "$IMAGE" >>"$LOG" 2>&1
+  "$IMAGE" >>"$LOG" 2>&1 9>&-

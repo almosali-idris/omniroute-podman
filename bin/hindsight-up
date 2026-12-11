@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Ensure the Hindsight Podman container exists and is running.
+#
+# Hindsight is the long-term memory server for OpenCode. It uses OmniRoute for
+# its LLM, so OmniRoute is started first.
+#
+#   hindsight-up             start OmniRoute then Hindsight
+#   hindsight-up --install   pull the image if needed, then create/start
+#   hindsight-up --recreate  replace the container (data volume kept)
+#
+# First run: the image is ~2 GB, so a plain `hindsight-up` starts the pull in a
+# detached systemd unit and returns immediately. Launching OpenCode is never
+# blocked by the download; the plugin tolerates an unreachable server.
+#
+# Safe to call repeatedly; concurrent calls are serialized with a lock.
+set -euo pipefail
+
+NAME="${HINDSIGHT_NAME:-hindsight}"
+IMAGE="${HINDSIGHT_IMAGE:-ghcr.io/vectorize-io/hindsight:latest}"
+VOLUME="${HINDSIGHT_VOLUME:-${NAME}-data}"
+PORT="${HINDSIGHT_PORT:-8888}"
+UI_PORT="${HINDSIGHT_UI_PORT:-9999}"
+MEMORY_LIMIT="${HINDSIGHT_MEMORY_LIMIT:-3g}"
+SHM_SIZE="${HINDSIGHT_SHM_SIZE:-1g}"
+STOP_TIMEOUT="${HINDSIGHT_STOP_TIMEOUT:-75}"
+ENV_FILE="${HINDSIGHT_ENV_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/hindsight/omniroute.env}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/hindsight"
+LOG="$STATE_DIR/up.log"
+INSTALL=0
+RECREATE=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --install) INSTALL=1 ;;
+    --recreate) RECREATE=1 ;;
+    -h|--help)
+      echo "usage: hindsight-up [--install] [--recreate]"
+      exit 0
+      ;;
+    *)
+      echo "hindsight-up: unknown option: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+mkdir -p "$STATE_DIR"
+exec 9>"$STATE_DIR/up.lock"
+flock -n 9 || exit 0 # another launcher is already handling it
+
+# OmniRoute is Hindsight's LLM. Start it first (it also resets the shared idle
+# clock under ~/.local/state/omniroute).
+"$HOME/.local/bin/omniroute-up" >/dev/null 2>&1 || true
+
+if [ "$RECREATE" = "1" ] && podman container exists "$NAME"; then
+  if ! podman stop -t "$STOP_TIMEOUT" "$NAME" >>"$LOG" 2>&1; then
+    echo "hindsight-up: could not stop $NAME; not recreating" >&2
+    exit 1
+  fi
+  if ! podman rm "$NAME" >>"$LOG" 2>&1; then
+    echo "hindsight-up: could not remove $NAME; not recreating" >&2
+    exit 1
+  fi
+fi
+
+if podman container exists "$NAME"; then
+  if [ "$(podman inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null || true)" = "true" ]; then
+    exit 0
+  fi
+  podman start "$NAME" >>"$LOG" 2>&1 9>&-
+  exit 0
+fi
+
+if ! podman image exists "$IMAGE"; then
+  if [ "$INSTALL" = "1" ] || [ "$RECREATE" = "1" ]; then
+    echo "hindsight-up: pulling $IMAGE (this can take hours on a slow link)" >&2
+    podman pull "$IMAGE" >>"$LOG" 2>&1 9>&-
+  else
+    systemctl --user reset-failed hindsight-install.service 2>/dev/null || true
+    systemd-run --user --unit=hindsight-install \
+      --property=StandardOutput=append:"$STATE_DIR/install.log" \
+      --property=StandardError=append:"$STATE_DIR/install.log" \
+      "$HOME/.local/bin/hindsight-up" --install >/dev/null 2>&1 9>&- || true
+    echo "hindsight-up: image missing; pulling in the background (hindsight-install.service)" >&2
+    exit 0
+  fi
+fi
+
+if [ ! -f "$ENV_FILE" ]; then
+  cat >&2 <<EOF
+hindsight-up: missing $ENV_FILE
+
+Create an OmniRoute API key at http://127.0.0.1:20128/dashboard, then write:
+
+  HINDSIGHT_API_LLM_PROVIDER=openai
+  HINDSIGHT_API_LLM_BASE_URL=http://127.0.0.1:20128/v1
+  HINDSIGHT_API_LLM_MODEL=<model-id>
+  HINDSIGHT_API_LLM_API_KEY=<key>
+  HINDSIGHT_API_LLM_REASONING_EFFORT=none
+  HINDSIGHT_API_LLM_TIMEOUT=300
+
+and chmod 600 the file.
+EOF
+  exit 1
+fi
+
+if grep -q 'REPLACE_ME' "$ENV_FILE"; then
+  echo "hindsight-up: $ENV_FILE still contains REPLACE_ME; set a real OmniRoute key" >&2
+  exit 1
+fi
+
+podman run -d \
+  --name "$NAME" \
+  --restart=unless-stopped \
+  --network=host \
+  --stop-timeout="$STOP_TIMEOUT" \
+  --memory="$MEMORY_LIMIT" \
+  --shm-size="$SHM_SIZE" \
+  --env-file "$ENV_FILE" \
+  -e HINDSIGHT_API_HOST=127.0.0.1 \
+  -e HINDSIGHT_CP_HOSTNAME=127.0.0.1 \
+  -e HINDSIGHT_API_PORT="$PORT" \
+  -e HINDSIGHT_CP_PORT="$UI_PORT" \
+  -e HINDSIGHT_CP_DATAPLANE_API_URL="http://127.0.0.1:$PORT" \
+  -e HINDSIGHT_ENABLE_API=true \
+  -e HINDSIGHT_ENABLE_CP=true \
+  -v "$VOLUME":/home/hindsight/.pg0 \
+  "$IMAGE" >>"$LOG" 2>&1 9>&-
