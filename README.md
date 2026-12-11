@@ -34,7 +34,9 @@ Hindsight uses OmniRoute for the LLM calls that extract and consolidate memories
 The stack stays alive when either is true:
 
 1. an **interactive OpenCode client** is running (`opencode`, `opencode -c`, `opencode run …`), or
-2. anything holds an established connection to ports `20128`, `20131`, `20132` (OmniRoute) or `8888`, `9999` (Hindsight).
+2. a **user client** (a browser tab, a host-side tool) holds an established connection to ports `20128`, `20131`, `20132` (OmniRoute) or `8888`, `9999` (Hindsight).
+
+The stack's own loopback traffic does not count: Hindsight keeps a keep-alive to OmniRoute, the plugin connects to the Hindsight API, and the UI proxies requests. Counting those would keep the stack alive forever.
 
 The persistent background server **`opencode serve --service`** is intentionally ignored; it never exits when the TUI closes.
 

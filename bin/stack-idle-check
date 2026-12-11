@@ -6,8 +6,11 @@
 #   * an interactive OpenCode client is running (the TUI, `opencode run`,
 #     `opencode attach`, ...), but NOT the persistent background server
 #     (`opencode serve --service`), which is always up; or
-#   * anything is connected to the OmniRoute dashboard/API/live-WS ports or the
-#     Hindsight API/UI ports.
+#   * a user client (a browser tab, a host tool, ...) holds a connection to the
+#     OmniRoute dashboard/API/live-WS ports or the Hindsight API/UI ports.
+#     The stack's own loopback traffic — Hindsight's keep-alive to OmniRoute,
+#     the plugin's connection to the Hindsight API, the UI proxying — does not
+#     count, or the stack would never idle.
 #
 # Idle time is measured from the last moment either was true. The threshold is
 # HINDSIGHT_IDLE_SECONDS (default 300) while Hindsight is running, so background
@@ -79,12 +82,55 @@ opencode_active() {
   return 1
 }
 
-# Anything connected to a dashboard/API port keeps the stack alive.
+# PIDs of the always-on background OpenCode server. It is not user activity, so
+# neither the process nor its own connections count.
+background_opencode_pids() {
+  local pid sub
+  while IFS= read -r pid; do
+    [ -n "$pid" ] || continue
+    [ -r "/proc/$pid/cmdline" ] || continue
+    cmdline=$(tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null) || continue
+    sub=$(printf '%s\n' "$cmdline" | sed -n '2p')
+    case "$sub" in
+      serve | service) printf '%s\n' "$pid" ;;
+    esac
+  done < <(pgrep -x opencode 2>/dev/null || true)
+}
+
+# A connection counts only when a user client opened it. Judge by the client
+# side of the socket: its peer port is the service port. Server-side rows are
+# owned by the container, so they cannot tell a browser from Hindsight itself.
 dashboard_active() {
-  ss -Htn state established 2>/dev/null |
-    awk -v ports="$ACTIVE_PORTS" '
-      BEGIN { n = split(ports, a, ","); for (i = 1; i <= n; i++) if (a[i] != "") wanted[a[i]] = 1 }
-      { n = split($3, a, ":"); p = a[n]; if (p in wanted) { found = 1; exit } }
+  local bgpids
+  bgpids=" $(background_opencode_pids | tr '\n' ' ') "
+  ss -Htnpe state established 2>/dev/null |
+    awk -v ports="$ACTIVE_PORTS" -v bgpids="$bgpids" -v dbg="${OMNIROUTE_IDLE_DEBUG:-0}" '
+      BEGIN {
+        n = split(ports, a, ",")
+        for (i = 1; i <= n; i++) if (a[i] != "") wanted[a[i]] = 1
+        n = split(bgpids, b, " ")
+        for (i = 1; i <= n; i++) if (b[i] != "") bgpid[b[i]] = 1
+      }
+      {
+        # Endpoints are fields 3 and 4, before the users:/uid:/cgroup: details.
+        if ($4 == "") next
+        n = split($4, p, ":")
+        if (!(p[n] in wanted)) next
+        # Container-to-container traffic is the stack talking to itself.
+        if ($0 ~ /cgroup:.*libpod-/) {
+          if (dbg == "1") print "stack-idle: ignoring stack-internal connection to port " p[n] > "/dev/stderr"
+          next
+        }
+        if (match($0, /pid=[0-9]+/)) {
+          pid = substr($0, RSTART + 4, RLENGTH - 4)
+          if (pid in bgpid) {
+            if (dbg == "1") print "stack-idle: ignoring background opencode connection to port " p[n] > "/dev/stderr"
+            next
+          }
+        }
+        found = 1
+        exit
+      }
       END { exit found ? 0 : 1 }
     '
 }
