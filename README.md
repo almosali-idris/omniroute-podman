@@ -1,4 +1,4 @@
-# omniroute-podman
+# opencode-agent-stack
 
 Rootless Podman helpers that give [OpenCode](https://opencode.ai) a local stack:
 
@@ -56,8 +56,8 @@ No Docker daemon, no root, no `podman-docker`.
 ## Install
 
 ```sh
-git clone https://github.com/almosali-idris/omniroute-podman.git
-cd omniroute-podman
+git clone https://github.com/almosali-idris/opencode-agent-stack.git
+cd opencode-agent-stack
 ./install.sh            # install scripts + enable the idle timer
 ./install.sh --start    # also start the stack now
 ```

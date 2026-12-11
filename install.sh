@@ -75,19 +75,25 @@ if [ "$INSTALL_BASH" = "1" ]; then
     install -m 0644 "$SRC/bash/opencode.bash" "$HOME/.bashrc.d/opencode.sh"
     echo "installed bash wrapper: $HOME/.bashrc.d/opencode.sh"
   else
-    BASH_FUNC_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omniroute-podman"
+    BASH_FUNC_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/opencode-agent-stack"
     mkdir -p "$BASH_FUNC_DIR"
     install -m 0644 "$SRC/bash/opencode.bash" "$BASH_FUNC_DIR/opencode.bash"
     touch "$BASHRC"
-    if ! grep -qF '# >>> omniroute-podman >>>' "$BASHRC"; then
-      cp -n "$BASHRC" "$BASHRC.omniroute-podman.bak" 2>/dev/null || true
+    # Migrate the source block written by the old repo name, if present.
+    if grep -qF '# >>> omniroute-podman >>>' "$BASHRC"; then
+      sed -i '/^# >>> omniroute-podman >>>$/,/^# <<< omniroute-podman <<<$/d' "$BASHRC"
+      rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/omniroute-podman"
+      echo "migrated old omniroute-podman bashrc block"
+    fi
+    if ! grep -qF '# >>> opencode-agent-stack >>>' "$BASHRC"; then
+      cp -n "$BASHRC" "$BASHRC.opencode-agent-stack.bak" 2>/dev/null || true
       {
         echo
-        echo '# >>> omniroute-podman >>>'
-        echo '[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/omniroute-podman/opencode.bash" ] && . "${XDG_CONFIG_HOME:-$HOME/.config}/omniroute-podman/opencode.bash"'
-        echo '# <<< omniroute-podman <<<'
+        echo '# >>> opencode-agent-stack >>>'
+        echo '[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/opencode-agent-stack/opencode.bash" ] && . "${XDG_CONFIG_HOME:-$HOME/.config}/opencode-agent-stack/opencode.bash"'
+        echo '# <<< opencode-agent-stack <<<'
       } >>"$BASHRC"
-      echo "added omniroute-podman source block to $BASHRC"
+      echo "added opencode-agent-stack source block to $BASHRC"
     fi
     echo "installed bash wrapper: $BASH_FUNC_DIR/opencode.bash"
   fi

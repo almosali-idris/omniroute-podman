@@ -41,21 +41,26 @@ rm -f "$BIN_DIR/omniroute-up" "$BIN_DIR/omniroute-down" "$BIN_DIR/omniroute-idle
 rm -f "$BIN_DIR/hindsight-up" "$BIN_DIR/hindsight-down" "$BIN_DIR/stack-idle-check"
 rm -f "$FISH_DIR/opencode.fish"
 rm -f "$HOME/.bashrc.d/opencode.sh"
+rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/opencode-agent-stack/opencode.bash"
+rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/opencode-agent-stack"
 rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/omniroute-podman/opencode.bash"
-if [ -f "$HOME/.bashrc" ] && grep -qF '# >>> omniroute-podman >>>' "$HOME/.bashrc"; then
-  sed -i '/^# >>> omniroute-podman >>>$/,/^# <<< omniroute-podman <<<$/d' "$HOME/.bashrc"
-fi
+rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/omniroute-podman"
+for marker in opencode-agent-stack omniroute-podman; do
+  if [ -f "$HOME/.bashrc" ] && grep -qF "# >>> $marker >>>" "$HOME/.bashrc"; then
+    sed -i "/^# >>> $marker >>>$/,/^# <<< $marker <<<$/d" "$HOME/.bashrc"
+  fi
+done
 
 # Remove the Hindsight plugin entry and its client config.
 if [ -f "$OC_CONFIG" ] && grep -q 'hindsight-coding-agents' "$OC_CONFIG"; then
   if command -v jq >/dev/null 2>&1; then
-    cp "$OC_CONFIG" "$OC_CONFIG.omniroute-podman.bak"
+    cp "$OC_CONFIG" "$OC_CONFIG.opencode-agent-stack.bak"
     tmp=$(mktemp)
     if jq '.plugins = ((.plugins // []) | map(select(test("hindsight-coding-agents") | not)))
            | if (.plugins | length) == 0 then del(.plugins) else . end' \
       "$OC_CONFIG" >"$tmp"; then
       mv "$tmp" "$OC_CONFIG"
-      echo "removed Hindsight plugin from $OC_CONFIG (backup: $OC_CONFIG.omniroute-podman.bak)"
+      echo "removed Hindsight plugin from $OC_CONFIG (backup: $OC_CONFIG.opencode-agent-stack.bak)"
     else
       rm -f "$tmp"
       echo "could not edit $OC_CONFIG; remove the hindsight-coding-agents entry manually" >&2
@@ -77,4 +82,4 @@ else
   echo "kept containers/data volumes and $HS_ENV (use --purge to remove)"
 fi
 
-echo "uninstalled omniroute-podman helpers"
+echo "uninstalled opencode-agent-stack helpers"
